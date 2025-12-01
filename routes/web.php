@@ -4,7 +4,9 @@ use App\Http\Controllers\HomeController;
 use App\Http\Controllers\HistoryController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\TrackingController;
+use App\Http\Controllers\CheckoutController;
 use Illuminate\Support\Facades\Route;
+use App\Livewire\Design\Index;
 
 
 Route::get('/', [HomeController::class, 'index'])->name('home');
@@ -19,13 +21,13 @@ Route::middleware(['auth'])->group(function () {
     
     // Design Page (Hanya bisa diakses oleh Customer)
     // Catatan: Middleware 'role:customer' harus Anda buat secara manual.
-    Route::view('design', 'design.index') 
-        ->middleware('role:customer') 
+    Route::get('/design', Index::class)
+        ->middleware('role:customer')
         ->name('design.index');
 
     // Checkout Page
     // Akan menggunakan CheckoutController@index atau serupa.
-    Route::view('checkout', 'checkout.index')
+    Route::get('/checkout', [CheckoutController::class, 'index'])
         ->name('checkout.index');
 
     // History Page
