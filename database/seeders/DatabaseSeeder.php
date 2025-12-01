@@ -14,6 +14,7 @@ class DatabaseSeeder extends Seeder
         // Panggil seeder data kustomisasi
         $this->call([
             DesignDataSeeder::class, // <-- Pemanggilan DesignDataSeeder
+            MaterialSeeder::class,
             // Tambahkan UserSeeder::class jika Anda punya seeder user di masa depan
         ]);
     }

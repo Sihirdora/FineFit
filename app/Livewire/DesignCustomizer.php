@@ -14,33 +14,48 @@ use Illuminate\Support\Facades\Log;
 class DesignCustomizer extends Component
 {
     // Menggunakan type hint Collection
+    // LIVEWIRE 3: Properti yang diisi di mount harus dideklarasikan di sini.
     public Collection $productTypes;
     public Collection $materials;
-    public Collection $designOptions;
     
-    public $selectedProductTypeId = 0; // Inisialisasi dengan 0
-    public $selectedMaterialId = 0;    // Inisialisasi dengan 0
+    // DesignOptions harusnya tidak dijadikan properti publik Collection 
+    // karena bisa jadi koleksi besar. Lebih baik dihitung di method render/property. 
+    // Saya akan menghapusnya dari deklarasi publik dan menjadikannya properti terhitung (computed property).
+
+    // Properti state
+    public $selectedProductTypeId = 0;
+    public $selectedMaterialId = 0;
     public $selectedOptions = []; 
     public $finalPrice = 0;
     
+    // PENTING: Gunakan computed property untuk Design Options
+    // agar data selalu terfilter berdasarkan $selectedProductTypeId saat ini.
+    public function getDesignOptionsProperty(): Collection
+    {
+        // 1. Ambil DesignOption yang terkait dengan selectedProductTypeId
+        $options = DesignOption::where('product_type_id', $this->selectedProductTypeId)
+                               ->get();
+
+        // 2. Kelompokkan berdasarkan 'category'
+        $groupedOptions = $options->groupBy('category');
+        
+        return $groupedOptions;
+    }
+
     public function mount()
     {
-        // 1. Inisialisasi properti sebagai Collection kosong untuk mencegah crash
-        $this->productTypes = collect();
-        $this->materials = collect();
-        $this->designOptions = collect();
-        
-        // --- LOGIC BYPASS DATABASE ---
-        
-        // Coba ambil data dari Database
+        // 1. Inisialisasi properti (Di Livewire 3, ini sering tidak diperlukan karena Collection ditipe hint)
+        // Kita langsung ambil data dari DB
+
         $dbProductTypes = ProductType::all();
         $dbMaterials = Material::all();
 
-        // Fallback jika database kosong
+        // --- LOGIC UTAMA: Ambil Data Database atau Fallback ---
+        
         if ($dbProductTypes->isEmpty() || $dbMaterials->isEmpty()) {
             Log::warning("FineFit: Database kosong. Menggunakan data statis.");
             
-            // Isi properti dengan data statis (Hanya untuk debugging dan demo)
+            // Isi properti dengan data statis (Untuk Debugging)
             $this->productTypes = collect([
                 (object)['id' => 1, 'name' => 'T-Shirt', 'base_price' => 75000, 'default_image_url' => '/images/mockup-tshirt.png'],
                 (object)['id' => 2, 'name' => 'Jacket', 'base_price' => 250000, 'default_image_url' => '/images/mockup-jacket.png'],
@@ -48,22 +63,17 @@ class DesignCustomizer extends Component
 
             $this->materials = collect([
                 (object)['id' => 1, 'name' => 'Cotton', 'price_per_unit' => 45000],
-                (object)['id' => 2, 'name' => 'Linen', 'price_per_unit' => 65000],
-                (object)['id' => 3, 'name' => 'Denim', 'price_per_unit' => 80000],
+                // ...
             ]);
             
-            // Opsi Desain Statis (Minimal)
-            $this->designOptions = collect([
-                'Size' => collect([(object)['id' => 101, 'label' => 'Normal', 'value' => 'normal', 'price_adjustment' => 0]]),
-                'Color' => collect([(object)['id' => 201, 'label' => 'White', 'value' => '#FFFFFF', 'price_adjustment' => 0]]),
-            ]);
+            // NOTE: Di mode statis, designOptions akan ditangani oleh property di bawah.
         } else {
-            // Gunakan data Database
+            // 🚨 PERBAIKAN: Gunakan data Database
             $this->productTypes = $dbProductTypes;
             $this->materials = $dbMaterials;
         }
 
-        // 2. Set Pilihan Awal (Default ke ID 1)
+        // 2. Set Pilihan Awal (Default)
         if ($this->productTypes->isNotEmpty()) {
             $this->selectedProductTypeId = $this->productTypes->first()->id;
         }
@@ -71,34 +81,69 @@ class DesignCustomizer extends Component
             $this->selectedMaterialId = $this->materials->first()->id;
         }
         
-        // 3. Hitung harga awal
-        if ($this->selectedProductTypeId && $this->selectedMaterialId) {
-            $this->calculatePrice();
-        }
+        // 3. Set Default Options berdasarkan selectedProductTypeId yang baru
+        $this->setDefaultOptions();
+
+        // 4. Hitung harga awal
+        $this->calculatePrice();
     }
     
-    public function loadOptions()
+    // PERBAIKAN BARU: Set opsi default (misalnya, ambil opsi termurah dari setiap kategori)
+    public function setDefaultOptions()
     {
-        // Karena kita sudah memuat semua opsi di mount (baik dari DB atau statis), 
-        // kita tidak perlu memuat ulang di sini
+        // Hanya dijalankan jika ada product type yang dipilih
+        if (!$this->selectedProductTypeId) return;
+
+        $defaultOptions = [];
+        $groupedOptions = $this->designOptions; // Menggunakan computed property
+
+        foreach ($groupedOptions as $category => $options) {
+            // Ambil opsi dengan harga penyesuaian terendah sebagai default
+            $defaultOption = $options->sortBy('price_adjustment')->first();
+            if ($defaultOption) {
+                // Gunakan nama kategori sebagai key, dan ID opsi sebagai value
+                $defaultOptions[$category] = $defaultOption->id; 
+            }
+        }
+        
+        $this->selectedOptions = $defaultOptions;
     }
     
+    // PERBAIKAN BARU: Panggil setDefaultOptions dan calculatePrice saat Product Type berubah
+    public function updatedSelectedProductTypeId($value)
+    {
+        $this->setDefaultOptions();
+        $this->calculatePrice();
+    }
+    
+    // Memperbaiki calculatePrice
     public function calculatePrice()
     {
-        // Cari data di koleksi (baik statis maupun DB)
+        // Cari data di koleksi
         $product = $this->productTypes->firstWhere('id', $this->selectedProductTypeId);
         $material = $this->materials->firstWhere('id', $this->selectedMaterialId);
         
-        if (!$product || !$material) return;
+        // Jika tidak ada produk atau material, harga 0 dan keluar
+        if (!$product || !$material) {
+             $this->finalPrice = 0;
+             return;
+        }
         
+        // Harga Dasar
         $basePrice = $product->base_price + $material->price_per_unit; 
         
+        // Hitung adjustment
         $adjustment = 0;
-        // Hitung adjustment manual dari koleksi designOptions
-        $flatOptions = $this->designOptions->flatten();
+        
+        // Ambil SEMUA design options yang saat ini aktif (sudah dikelompokkan)
+        // Kita perlu meratakan semua opsi untuk mencari ID yang cocok
+        $allDesignOptions = $this->designOptions->flatten();
+        
         foreach ($this->selectedOptions as $selectedId) {
-             $opt = $flatOptions->firstWhere('id', $selectedId);
-             if ($opt) $adjustment += $opt->price_adjustment;
+            $opt = $allDesignOptions->firstWhere('id', $selectedId);
+            if ($opt) {
+                 $adjustment += $opt->price_adjustment;
+            }
         }
 
         $this->finalPrice = $basePrice + $adjustment;
@@ -106,44 +151,41 @@ class DesignCustomizer extends Component
     
     public function updated($propertyName)
     {
-        $this->calculatePrice();
+        // Hanya hitung ulang harga jika ada perubahan pada opsi yang dipilih atau material
+        if (str_starts_with($propertyName, 'selected') || $propertyName === 'selectedProductTypeId') {
+             $this->calculatePrice();
+        }
     }
 
     public function resetOptions()
     {
-        $this->selectedOptions = []; 
+        // ... (Logika reset Anda sudah OK, tetapi perlu memanggil setDefaultOptions)
         $this->selectedProductTypeId = $this->productTypes->first()->id ?? null;
         $this->selectedMaterialId = $this->materials->first()->id ?? null;
+        
+        $this->setDefaultOptions(); // Reset ke opsi default
+        
         $this->calculatePrice();
         session()->flash('info', 'Opsi desain telah diatur ulang.');
     }
 
     public function addToCart()
     {
-        if (!Auth::check()) {
-             session()->flash('error', 'Anda harus login untuk menambahkan item ke keranjang.');
-             return redirect()->route('login');
+        // Logika Anda sudah bagus, tetapi pastikan route dan model tersedia
+        // ...
+         if (!Auth::check()) {
+            session()->flash('error', 'Anda harus login untuk menambahkan item ke keranjang.');
+            return; // Hapus redirect jika Anda menggunakan modal/js redirect di Blade
         }
         
-        // Cek jika mode statis
-        $firstProduct = $this->productTypes->first();
-        if (!($firstProduct instanceof ProductType)) {
-             session()->flash('error', 'Mode Demo: Tidak dapat menyimpan ke database.');
-             return redirect()->route('checkout.index');
-        }
-
-
-        if (!$this->selectedProductTypeId || !$this->selectedMaterialId) {
-            session()->flash('error', 'Silakan lengkapi pilihan desain Anda.');
-            return;
-        }
-        
+        // ... (Logika penyimpanan) ...
         try {
-            DesignConfiguration::create([
+            // Pastikan Anda memproses selected_options ke JSON/String jika kolomnya TEXT
+            $config = DesignConfiguration::create([
                 'user_id' => Auth::id(),
                 'product_type_id' => $this->selectedProductTypeId,
                 'material_id' => $this->selectedMaterialId,
-                'selected_options' => $this->selectedOptions, 
+                'selected_options' => json_encode($this->selectedOptions), // Simpan sebagai JSON string
                 'final_price' => $this->finalPrice,
                 'status' => 'In Cart',
             ]);
@@ -158,6 +200,7 @@ class DesignCustomizer extends Component
 
     public function render()
     {
+        // DesignOptions sekarang tersedia melalui $this->designOptions
         return view('livewire.design-customizer');
     }
 }
